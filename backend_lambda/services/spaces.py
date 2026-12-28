@@ -1,54 +1,73 @@
-from uuid import uuid4
 from datetime import datetime, timezone
+from uuid import uuid4
 
-from fastapi import HTTPException
-
-from backend.models.space import SpaceRecord
-from backend.schemas.spaces import NewSpace, Space
-from backend.repository.spaces import SpaceRepository
-from backend.core.identity import Principal
-from backend.core.logger import Logger
-from backend.schemas.spaces import (
-    NewSpace,
-    Space,
-    SpacesResponse
-)
+from backend_lambda.core.exceptions import FlowError
+from backend_lambda.core.identity import Principal
+from backend_lambda.core.logger import get_logger
+from backend_lambda.models.space import SpaceRecord
+from backend_lambda.repository.memory import EmptySpaceRepository
+from backend_lambda.repository.spaces import SpaceRepository
+from backend_lambda.schemas.common import Role
+from backend_lambda.schemas.spaces import NewSpace, Space, SpacesResponse
 
 
-
-logger = Logger.get_logger(__name__)
+logger = get_logger(__name__)
 
 
 class SpaceService:
 
     def __init__(
         self,
-        repository: SpaceRepository | None,
-        demo_spaces: list[SpaceRecord] | None = None,
-    ):
+        repository: SpaceRepository | EmptySpaceRepository,
+    ) -> None:
 
         self.repository = repository
-        self.demo_spaces = demo_spaces if demo_spaces is not None else []
+
+    def create_space(
+        self,
+        payload: NewSpace,
+        who: Principal,
+    ) -> Space:
+
+        if who.role != Role.IPST:
+
+            raise FlowError(
+                status_code=403,
+                message="Only Strategy owners can create spaces",
+            )
+
+        record = SpaceRecord(
+            space_id=str(uuid4()),
+            name=payload.name,
+            brand=payload.brand,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            created_by=who.id,
+            members=[who.id],
+            flow_version=0,
+        )
+
+        result = self.repository.create(record)
+
+        logger.info(
+            "Space created: %s",
+            result.space_id,
+        )
+
+        return Space.model_validate(result.model_dump())
 
     def list_spaces(
         self,
         who: Principal,
-        ) -> SpacesResponse:
-        logger.info("Listing spaces")
-        if self.repository is None:
-            records = [
-                record
-                for record in self.demo_spaces
-                if who.id in record.members
-            ]
-        else:
-            records = self.repository.list_spaces(
-                user_id=who.id,
-            )
+    ) -> SpacesResponse:
+
+        records = self.repository.list_spaces(
+            user_id=who.id,
+        )
 
         spaces = [
             Space.model_validate(record.model_dump())
             for record in records
+            if who.id in record.members
         ]
 
         spaces.sort(
@@ -56,48 +75,36 @@ class SpaceService:
             reverse=True,
         )
 
-        logger.info("Listed spaces count=%d", len(spaces))
-
-        return SpacesResponse(
-            spaces=spaces
+        logger.info(
+            "Listed spaces count=%d",
+            len(spaces),
         )
 
+        return SpacesResponse(spaces=spaces)
 
 
+    def require_space(
+    self,
+    space_id: str,
+    who: Principal,
+    ) -> SpaceRecord:
 
-    
-    def create_space(
-        self,
-        payload: NewSpace,
-        who: Principal,
-    ) -> Space:
+        record = self.repository.get_meta(space_id)
 
-        if who.role != "ipst":
-            logger.warning("Rejected space creation for non-owner principal")
-            raise HTTPException(
-                status_code=403,
-                detail="Only Strategy owners can create spaces",
+        if record is None:
+
+            raise FlowError(
+                status_code=404,
+                message="Space not found",
             )
 
-        space = SpaceRecord(
-            space_id=str(uuid4()),
-            name=payload.name,
-            brand=payload.brand,
-            created_at=datetime.now(
-                timezone.utc
-            ).isoformat(),
-            created_by=who.id,
-            members=[who.id],
-        )
+        if who.id not in record.members:
 
-        if self.repository is None:
-            self.demo_spaces.append(space)
-            result = space
-        else:
-            result = self.repository.create(space)
+            logger.warning("Space access denied")
 
-        logger.info("Created space id=%s", result.space_id)
+            raise FlowError(
+                status_code=403,
+                message="You are not a member of this space",
+            )
 
-        return Space.model_validate(
-            result.model_dump()
-        )
+        return record

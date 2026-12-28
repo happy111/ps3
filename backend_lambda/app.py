@@ -19,7 +19,7 @@ from backend_lambda.core.logger import (
 
 from backend_lambda.routes.health import router as health_router
 from backend_lambda.routes.users import router as users_router
-
+from backend_lambda.routes.spaces import router as spaces_router
 logger = get_logger(__name__)
 
 
@@ -106,8 +106,11 @@ def create_app() -> FastAPI:
         prefix="/api",
     )
 
+    app.include_router(users_router, prefix="/api")
+    app.include_router(spaces_router, prefix="/api")
+    app.include_router(health_router, prefix="/api")
+
     return app
 
 
 app = create_app()
-app.include_router(users_router, prefix="/api")

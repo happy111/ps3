@@ -2,7 +2,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Header, Request
 
 from backend_lambda.core.config import Settings, get_settings
 from backend_lambda.core.logger import get_logger
@@ -129,17 +129,20 @@ def principal_from_claims(
         role=resolve_role(claims.get("roles")),
     )
 
+from fastapi import Depends, Header, Request
+
 
 def current_principal(
     request: Request,
     settings: Settings = Depends(get_settings),
+    x_demo_user: str | None = Header(
+        default=None,
+        alias="X-Demo-User",
+    ),
 ) -> Principal:
-    logger.warning("Resolving current principal for request",
-                 extra={"request": request, "settings": settings})
+
     if is_local_demo(request, settings):
-        return get_demo_principal(
-            request.headers.get("X-Demo-User")
-        )
+        return get_demo_principal(x_demo_user)
 
     return principal_from_claims(
         extract_claims(request)
